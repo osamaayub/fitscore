@@ -1,0 +1,64 @@
+"""The two LangChain chains. Both return validated Pydantic objects (structured output), never
+free text we'd have to parse.
+
+1. extract: job post -> list of requirements (must / nice)
+2. judge:   requirements + the resume chunks retrieved for each one -> verdict + exact quote
+
+Two LLM calls per analysis, whatever the number of requirements: retrieval runs locally and the
+judge sees all requirements at once."""
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import Runnable
+
+from app.domain.models import ExtractedRequirements, Judgement
+
+PROMPT_VERSION = "2"  # part of the cache key: change it when a prompt changes
+
+EXTRACT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You read job posts and list what the employer actually asks for. "
+            "Return 5 to 12 concrete, checkable requirements (skills, tools, experience, domains). "
+            "Merge duplicates. Skip soft filler like 'team player' unless it is the core of the role. "
+            "Mark importance 'must' for required items and 'nice' for preferred, bonus or 'a plus'.",
+        ),
+        ("human", "Job post:\n<job>\n{job}\n</job>"),
+    ]
+)
+
+JUDGE = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You check a resume against job requirements. For each requirement you get the resume lines "
+            "most related to it (retrieved from the resume). Decide only from those lines.\n"
+            "- verdict 'yes': the lines clearly show it. 'partial': related or weaker. 'no': not shown.\n"
+            "- quote: copy the exact words from the lines that prove it (max 25 words). If 'no', quote is null.\n"
+            "- Never assume a skill that is not written.\n"
+            "Return one result per requirement, in the same order, with the same skill text.\n"
+            "Then rewrite up to 3 existing bullets so they speak to this job. Keep every fact true: "
+            "no new tools, numbers or titles. Copy 'before' exactly from the resume lines.\n"
+            "Finish with a two-sentence summary.",
+        ),
+        ("human", "Job title: {title}\n\n{context}"),
+    ]
+)
+
+
+def extract_chain(llm: BaseChatModel) -> Runnable:
+    return EXTRACT | llm.with_structured_output(ExtractedRequirements)
+
+
+def judge_chain(llm: BaseChatModel) -> Runnable:
+    return JUDGE | llm.with_structured_output(Judgement)
+
+
+def build_context(items: list[tuple[str, str, list[str]]]) -> str:
+    """items: (skill, importance, retrieved lines) -> the judge's input block."""
+    parts = []
+    for i, (skill, importance, lines) in enumerate(items, 1):
+        found = "\n".join(f"  > {line}" for line in lines) or "  > (nothing related found)"
+        parts.append(f"{i}. [{importance}] {skill}\nResume lines:\n{found}")
+    return "\n\n".join(parts)
