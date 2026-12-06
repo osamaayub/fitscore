@@ -59,3 +59,22 @@ def test_chunks_are_small_and_tagged_with_section():
     assert all(len(d.page_content) <= 320 for d in docs)
     assert {d.metadata["section"] for d in docs} >= {"Experience", "Skills"}
     assert all(d.metadata["resume_id"] == "r1" for d in docs)
+
+
+def test_hybrid_rerank_lifts_the_keyword_match():
+    from langchain_core.documents import Document
+
+    from app.rag.index import hybrid_rerank
+
+    # Vector order as seen on real embeddings: the test bullet ranked last
+    ranked = [
+        Document(page_content=t)
+        for t in [
+            "Mentored 3 junior developers through code reviews",
+            "BS Computer Science, FAST NUCES (2021)",
+            "Cut p95 checkout latency from 900 ms to 180 ms with Redis caching",
+            "Added pytest suites, raising test coverage from 35% to 82%",
+        ]
+    ]
+    top = hybrid_rerank("Comfortable writing automated tests", ranked, 2)
+    assert top[0].page_content.startswith("Added pytest suites")

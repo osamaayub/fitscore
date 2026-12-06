@@ -5,6 +5,7 @@ everything else (one database to run, back up and pay for). A resume is embedded
 reused for every job post it is matched against.
 Tests: the same interface over LangChain's in-memory store."""
 
+import re
 from functools import lru_cache
 from typing import Protocol
 
@@ -13,6 +14,38 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import InMemoryVectorStore
 
 COLLECTION = "resume_chunks"
+CANDIDATES = 4  # vector search fetches k * CANDIDATES lines, then hybrid re-ranking keeps the best k
+_WORD = re.compile(r"[a-z0-9+#]+")
+_STOP = {
+    "a", "an", "and", "the", "of", "to", "in", "on", "for", "with", "or", "like", "be", "is", "are",
+    "your", "you", "our", "we", "will", "end", "experience", "strong", "solid", "comfortable",
+}  # fmt: skip
+
+
+def _terms(text: str) -> set[str]:
+    """Lowercase words with a light stem ('tests' -> 'test'), so 'automated tests' meets 'pytest ... test coverage'."""
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in _WORD.findall(text.lower()) if w not in _STOP}
+
+
+def hybrid_rerank(query: str, ranked: list[Document], k: int) -> list[Document]:
+    """Hybrid retrieval with Reciprocal Rank Fusion (RRF).
+
+    Two rankings of the same candidate lines: by vector similarity (meaning: "CI/CD" ~ "deploys") and by
+    keyword overlap (exact skills small embedding models miss: "automated tests" ~ "pytest ... test coverage").
+    RRF adds 1 / (60 + rank) from each list, so a line near the top of either list rises."""
+    q = _terms(query)
+
+    def overlap(d: Document) -> int:
+        words = _terms(d.page_content)
+        return sum(1 for t in q if t in words or (len(t) >= 4 and any(t in w for w in words)))
+
+    keyword = sorted((d for d in ranked if overlap(d) > 0), key=overlap, reverse=True)
+    fused: dict[int, float] = {}
+    for i, d in enumerate(ranked):
+        fused[id(d)] = 1 / (60 + i + 1)
+    for i, d in enumerate(keyword):
+        fused[id(d)] += 1 / (60 + i + 1)
+    return sorted(ranked, key=lambda d: fused[id(d)], reverse=True)[:k]
 
 
 class ResumeIndex(Protocol):
@@ -37,7 +70,8 @@ class PgVectorIndex:
         self._store.add_documents(docs, ids=ids)
 
     def search(self, resume_id: str, query: str, k: int) -> list[Document]:
-        return self._store.similarity_search(query, k=k, filter={"resume_id": {"$eq": resume_id}})
+        ranked = self._store.similarity_search(query, k=k * CANDIDATES, filter={"resume_id": {"$eq": resume_id}})
+        return hybrid_rerank(query, ranked, k)
 
 
 class MemoryIndex:
@@ -48,7 +82,8 @@ class MemoryIndex:
         self._store.add_documents(docs)
 
     def search(self, resume_id: str, query: str, k: int) -> list[Document]:
-        return self._store.similarity_search(query, k=k, filter=lambda d: d.metadata.get("resume_id") == resume_id)
+        ranked = self._store.similarity_search(query, k=k * CANDIDATES, filter=lambda d: d.metadata.get("resume_id") == resume_id)
+        return hybrid_rerank(query, ranked, k)
 
 
 @lru_cache
