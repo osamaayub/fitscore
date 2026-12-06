@@ -9,7 +9,7 @@ judge sees all requirements at once."""
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableLambda
 
 from app.domain.models import ExtractedRequirements, Judgement
 
@@ -50,12 +50,26 @@ JUDGE = ChatPromptTemplate.from_messages(
 )
 
 
+def _require(result):
+    # Some free models now and then return output that does not fit the schema; LangChain then
+    # gives None. Raise so the retry below asks again instead of failing the whole analysis.
+    if result is None:
+        raise ValueError("model returned no structured output")
+    return result
+
+
+def _structured(prompt: ChatPromptTemplate, llm: BaseChatModel, schema) -> Runnable:
+    chain = prompt | llm.with_structured_output(schema) | RunnableLambda(_require)
+    # Up to 3 tries with a short backoff. The user is charged once either way.
+    return chain.with_retry(stop_after_attempt=3, wait_exponential_jitter=True)
+
+
 def extract_chain(llm: BaseChatModel) -> Runnable:
-    return EXTRACT | llm.with_structured_output(ExtractedRequirements)
+    return _structured(EXTRACT, llm, ExtractedRequirements)
 
 
 def judge_chain(llm: BaseChatModel) -> Runnable:
-    return JUDGE | llm.with_structured_output(Judgement)
+    return _structured(JUDGE, llm, Judgement)
 
 
 def build_context(items: list[tuple[str, str, list[str]]]) -> str:
