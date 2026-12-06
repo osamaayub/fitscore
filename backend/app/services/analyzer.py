@@ -15,6 +15,7 @@ from app.domain.scoring import missing_skills, score
 from app.llm.chains import PROMPT_VERSION, build_context
 from app.rag.chunking import chunk_resume
 from app.rag.index import ResumeIndex
+from app.security import untrusted
 from app.storage.repository import Store
 
 log = logging.getLogger("fitscore")
@@ -41,8 +42,17 @@ class Analyzer:
     model: str
     daily_limit: int
     k: int = 3
+    ip_daily_limit: int = 10_000
+    global_daily_limit: int = 100_000
 
-    def analyze(self, client_id: str, req: AnalyzeRequest) -> Analysis:
+    def limits(self, client_id: str, ip: str | None) -> list[tuple[str, int]]:
+        keys = [(f"c:{client_id}", self.daily_limit)]
+        if ip:
+            keys.append((f"ip:{ip}", self.ip_daily_limit))
+        keys.append(("global", self.global_daily_limit))
+        return keys
+
+    def analyze(self, client_id: str, req: AnalyzeRequest, ip: str | None = None) -> Analysis:
         resume_id = sha(normalize(req.resume))
         cache_key = sha(PROMPT_VERSION, self.model, resume_id, normalize(req.job))
 
@@ -50,12 +60,13 @@ class Analyzer:
         if cached:
             return cached.model_copy(update={"cached": True})
 
-        if not self.store.take_credit(client_id, self.daily_limit):
-            raise LimitReached(f"You've used all {self.daily_limit} analyses for today. Cached results are still free.")
+        limits = self.limits(client_id, ip)
+        if not self.store.take_credits(limits):
+            raise LimitReached("Today's limit is reached (per browser, per network or for the whole app). Cached results are still free.")
         try:
             result = self._run(req, resume_id)
         except Exception as e:  # any AI/provider failure: the user is not charged
-            self.store.give_credit(client_id)
+            self.store.give_credits([k for k, _ in limits])
             log.exception("analysis failed")
             raise AIFailed("The AI request failed. You were not charged. Please try again.") from e
         self.store.save(result, cache_key, client_id, resume_id)
@@ -63,7 +74,7 @@ class Analyzer:
 
     def _run(self, req: AnalyzeRequest, resume_id: str) -> Analysis:
         # 1. What does the job ask for?
-        extracted: ExtractedRequirements = self.extract.invoke({"job": req.job})
+        extracted: ExtractedRequirements = self.extract.invoke({"job": untrusted(req.job, "job")})
         reqs = extracted.requirements
 
         # 2. Index the resume once (embeddings are reused for every future job post)

@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { type Analysis, api, type RequirementResult } from "@/lib/api";
+import { type Analysis, api, clientId, type RequirementResult } from "@/lib/api";
 
 export default async function Result({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const res = await api<Analysis>(`/api/analyses/${id}`);
+  const client = await clientId();
+  if (!client) notFound(); // results are owner-only: no browser id, nothing to show
+  const res = await api<Analysis>(`/api/analyses/${id}`, { client });
   if (!res.ok) {
     if (res.status === 404) notFound();
     return <p className="rounded-xl bg-red-500/10 p-4 text-red-300">{res.message}</p>;

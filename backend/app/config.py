@@ -37,8 +37,16 @@ class Settings(BaseSettings):
     embedding_model: str = "BAAI/bge-small-en-v1.5"  # with ollama use e.g. nomic-embed-text
     retrieve_k: int = Field(default=3, ge=1, le=8)
 
-    daily_limit: int = Field(default=20, ge=1, description="New analyses per client per day (cache hits are free)")
+    daily_limit: int = Field(default=20, ge=1, description="New analyses per browser per day (cache hits are free)")
+    ip_daily_limit: int = Field(default=30, ge=1, description="New analyses per IP per day (stops cookie rotation)")
+    global_daily_limit: int = Field(default=300, ge=1, description="New analyses per day for the whole app (protects the free AI quota)")
     cors_origins: str = "http://localhost:3000"
+
+    # Caller authentication with Vercel OIDC. All three set = only that Vercel project may call the API.
+    # Unset (local dev, Docker) = any caller is accepted.
+    oidc_issuer: str | None = None  # https://oidc.vercel.com/<team-slug>
+    oidc_audience: str | None = None  # https://vercel.com/<team-slug>
+    oidc_project: str | None = None  # frontend project name, e.g. fitscore
 
     @model_validator(mode="after")
     def _key_present(self) -> "Settings":

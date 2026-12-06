@@ -8,3 +8,4 @@ langchain-postgres>=0.0.15
 langchain-groq>=1.0
 fastembed>=0.5
 psycopg[binary,pool]>=3.2
+pyjwt[crypto]>=2.8

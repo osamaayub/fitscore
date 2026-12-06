@@ -1,4 +1,5 @@
 import "server-only";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { cookies } from "next/headers";
 
 /** Types mirror backend/app/domain/models.py */
@@ -20,10 +21,30 @@ export async function clientId(): Promise<string | undefined> {
   return (await cookies()).get(CLIENT_COOKIE)?.value;
 }
 
-export async function api<T>(path: string, init?: RequestInit & { client?: string }): Promise<{ ok: true; data: T } | { ok: false; status: number; message: string }> {
+/**
+ * On Vercel, every request carries a short-lived OIDC token signed by Vercel for this project.
+ * The API checks it, so only this frontend can call the API. Locally there is none, and the API
+ * (with OIDC_* unset) accepts any caller.
+ */
+async function authorization(): Promise<string | undefined> {
+  if (!process.env.VERCEL) return undefined;
+  try {
+    return `Bearer ${await getVercelOidcToken()}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function api<T>(
+  path: string,
+  init?: RequestInit & { client?: string; ip?: string },
+): Promise<{ ok: true; data: T } | { ok: false; status: number; message: string }> {
   const headers = new Headers(init?.headers);
   headers.set("Content-Type", "application/json");
   if (init?.client) headers.set("X-Client-Id", init.client);
+  if (init?.ip) headers.set("X-Client-IP", init.ip);
+  const auth = await authorization();
+  if (auth) headers.set("Authorization", auth);
   try {
     const res = await fetch(`${API}${path}`, { ...init, headers, cache: "no-store" });
     const body = await res.json().catch(() => null);

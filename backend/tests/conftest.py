@@ -41,9 +41,9 @@ class MemoryStore:
     def save(self, a, cache_key, client_id, resume_id):
         self.analyses[a.id] = (a, cache_key, client_id)
 
-    def get(self, analysis_id):
+    def get(self, analysis_id, client_id):
         hit = self.analyses.get(analysis_id)
-        return hit[0] if hit else None
+        return hit[0] if hit and hit[2] == client_id else None
 
     def history(self, client_id, limit=20):
         return [{"id": a.id, "title": a.title, "score": a.score} for a, _, c in self.analyses.values() if c == client_id]
@@ -54,14 +54,16 @@ class MemoryStore:
     def mark_indexed(self, resume_id, chunks):
         self.resumes[resume_id] = chunks
 
-    def take_credit(self, client_id, limit):
-        if self.used.get(client_id, 0) >= limit:
+    def take_credits(self, limits):
+        if any(self.used.get(k, 0) >= lim for k, lim in limits):
             return False
-        self.used[client_id] = self.used.get(client_id, 0) + 1
+        for k, _ in limits:
+            self.used[k] = self.used.get(k, 0) + 1
         return True
 
-    def give_credit(self, client_id):
-        self.used[client_id] = max(0, self.used.get(client_id, 0) - 1)
+    def give_credits(self, keys):
+        for k in keys:
+            self.used[k] = max(0, self.used.get(k, 0) - 1)
 
 
 class KeywordIndex:
@@ -118,6 +120,7 @@ def fakes():
 
     def extract(inp):
         calls["extract"] += 1
+        calls["extract_input"] = inp
         return EXTRACTED
 
     def judge(inp):

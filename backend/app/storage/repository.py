@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS analyses (
 );
 CREATE INDEX IF NOT EXISTS analyses_client_created ON analyses (client_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS usage (
-  client_id text NOT NULL,
+  client_id text NOT NULL,                   -- a limit key: "c:<browser id>", "ip:<address>" or "global"
   day       date NOT NULL,
   count     integer NOT NULL DEFAULT 0,
   PRIMARY KEY (client_id, day)
@@ -38,12 +38,12 @@ CREATE TABLE IF NOT EXISTS usage (
 class Store(Protocol):
     def find_cached(self, cache_key: str) -> Analysis | None: ...
     def save(self, a: Analysis, cache_key: str, client_id: str, resume_id: str) -> None: ...
-    def get(self, analysis_id: str) -> Analysis | None: ...
+    def get(self, analysis_id: str, client_id: str) -> Analysis | None: ...
     def history(self, client_id: str, limit: int = 20) -> list[dict]: ...
     def resume_indexed(self, resume_id: str) -> bool: ...
     def mark_indexed(self, resume_id: str, chunks: int) -> None: ...
-    def take_credit(self, client_id: str, limit: int) -> bool: ...
-    def give_credit(self, client_id: str) -> None: ...
+    def take_credits(self, limits: list[tuple[str, int]]) -> bool: ...
+    def give_credits(self, keys: list[str]) -> None: ...
 
 
 class PgStore:
@@ -69,9 +69,10 @@ class PgStore:
                 (a.id, cache_key, client_id, resume_id, a.score, json.dumps(a.model_dump())),
             )
 
-    def get(self, analysis_id: str) -> Analysis | None:
+    def get(self, analysis_id: str, client_id: str) -> Analysis | None:
+        """Owner-only: an analysis quotes the person's resume, so only the browser that made it can read it."""
         with self.pool.connection() as c:
-            row = c.execute("SELECT data FROM analyses WHERE id = %s", (analysis_id,)).fetchone()
+            row = c.execute("SELECT data FROM analyses WHERE id = %s AND client_id = %s", (analysis_id, client_id)).fetchone()
         return Analysis.model_validate(row["data"]) if row else None
 
     def history(self, client_id: str, limit: int = 20) -> list[dict]:
@@ -90,20 +91,34 @@ class PgStore:
         with self.pool.connection() as c:
             c.execute("INSERT INTO resumes (id, chunks) VALUES (%s, %s) ON CONFLICT (id) DO NOTHING", (resume_id, chunks))
 
-    def take_credit(self, client_id: str, limit: int) -> bool:
-        """Atomic: insert-or-increment only while under the limit. No row back = limit reached."""
-        with self.pool.connection() as c:
-            row = c.execute(
-                "INSERT INTO usage (client_id, day, count) VALUES (%s, (now() AT TIME ZONE 'utc')::date, 1)"
-                " ON CONFLICT (client_id, day) DO UPDATE SET count = usage.count + 1 WHERE usage.count < %s"
-                " RETURNING count",
-                (client_id, limit),
-            ).fetchone()
-        return row is not None
+    def take_credits(self, limits: list[tuple[str, int]]) -> bool:
+        """All-or-nothing: one credit from every (key, limit) pair inside one transaction.
 
-    def give_credit(self, client_id: str) -> None:
+        Each step is an atomic insert-or-increment that only succeeds while under its limit. If any key is
+        full, the whole transaction rolls back, so no counter moves. Keys are always taken in the same order
+        (browser, IP, global), so two requests can't deadlock."""
+        try:
+            with self.pool.connection() as c, c.transaction():
+                for key, limit in limits:
+                    row = c.execute(
+                        "INSERT INTO usage (client_id, day, count) VALUES (%s, (now() AT TIME ZONE 'utc')::date, 1)"
+                        " ON CONFLICT (client_id, day) DO UPDATE SET count = usage.count + 1 WHERE usage.count < %s"
+                        " RETURNING count",
+                        (key, limit),
+                    ).fetchone()
+                    if row is None:
+                        raise _LimitHit
+        except _LimitHit:
+            return False
+        return True
+
+    def give_credits(self, keys: list[str]) -> None:
         with self.pool.connection() as c:
             c.execute(
-                "UPDATE usage SET count = GREATEST(count - 1, 0) WHERE client_id = %s AND day = (now() AT TIME ZONE 'utc')::date",
-                (client_id,),
+                "UPDATE usage SET count = GREATEST(count - 1, 0) WHERE client_id = ANY(%s) AND day = (now() AT TIME ZONE 'utc')::date",
+                (keys,),
             )
+
+
+class _LimitHit(Exception):
+    pass

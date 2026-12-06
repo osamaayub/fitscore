@@ -6,8 +6,9 @@ from tests.conftest import JOB, RESUME
 CID = {"X-Client-Id": "3f6c2a1e-8d4b-4c5a-9e2f-1a2b3c4d5e6f"}
 
 
-def client(analyzer):
+def client(analyzer, auth=None):
     app.state.analyzer = analyzer
+    app.state.auth = auth
     return TestClient(app)
 
 
@@ -17,7 +18,9 @@ def test_create_then_read(fakes):
     assert res.status_code == 201
     body = res.json()
     assert body["score"] == 69 and body["cached"] is False
-    assert c.get(f"/api/analyses/{body['id']}").json()["title"] == "Backend Engineer (Python)"
+    assert c.get(f"/api/analyses/{body['id']}", headers=CID).json()["title"] == "Backend Engineer (Python)"
+    other = {"X-Client-Id": "99999999-8d4b-4c5a-9e2f-1a2b3c4d5e6f"}
+    assert c.get(f"/api/analyses/{body['id']}", headers=other).status_code == 404  # owner-only
     assert c.get("/api/analyses", headers=CID).json()[0]["id"] == body["id"]
 
 
@@ -50,5 +53,5 @@ def test_ai_failure_is_502(fakes):
 
 def test_unknown_id_is_404(fakes):
     c = client(fakes[0])
-    assert c.get("/api/analyses/not-a-uuid").status_code == 404
-    assert c.get("/api/analyses/00000000-0000-0000-0000-000000000000").status_code == 404
+    assert c.get("/api/analyses/not-a-uuid", headers=CID).status_code == 404
+    assert c.get("/api/analyses/00000000-0000-0000-0000-000000000000", headers=CID).status_code == 404

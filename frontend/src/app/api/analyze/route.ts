@@ -16,7 +16,9 @@ export async function POST(req: Request) {
   if (!body || typeof body.resume !== "string" || typeof body.job !== "string") {
     return Response.json({ message: "Send a resume and a job post." }, { status: 400 });
   }
-  const res = await api<Analysis>("/api/analyses", { method: "POST", body: JSON.stringify({ resume: body.resume, job: body.job }), client });
+  // Vercel's edge sets x-forwarded-for to the real visitor IP; the API uses it for a per-network limit.
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || undefined;
+  const res = await api<Analysis>("/api/analyses", { method: "POST", body: JSON.stringify({ resume: body.resume, job: body.job }), client, ip });
   if (!res.ok) return Response.json({ message: res.message }, { status: res.status });
   return Response.json({ id: res.data.id, cached: res.data.cached });
 }
