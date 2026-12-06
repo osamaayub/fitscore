@@ -11,7 +11,7 @@ Provider = Literal["groq", "gemini", "ollama", "anthropic", "openai"]
 
 # Free first: Groq and Gemini have free API keys (no card), Ollama runs locally with no key at all.
 DEFAULT_MODELS: dict[str, str] = {
-    "groq": "llama-3.3-70b-versatile",
+    "groq": "openai/gpt-oss-120b",
     "gemini": "gemini-2.5-flash",
     "ollama": "qwen2.5:7b",
     "anthropic": "claude-haiku-5-5",

@@ -14,6 +14,8 @@ Paste your resume and a job post. Get a match score, the line from your resume b
 ![Next.js](https://img.shields.io/badge/Next.js-16-000?logo=nextdotjs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
+**[Live demo: fitscore-navy.vercel.app](https://fitscore-navy.vercel.app)** · [API health](https://fitscore-api.vercel.app/api/health)
+
 </div>
 
 ---
@@ -176,7 +178,7 @@ All settings are environment variables (see `backend/.env.example`). The API ref
 | `GROQ_API_KEY` | | Needed for `groq` (free) |
 | `GOOGLE_API_KEY` | | Needed for `gemini` (free tier). Install with `pip install -e ".[gemini]"` |
 | `OLLAMA_BASE_URL` | `http://localhost:11434` | For `ollama`. Install with `pip install -e ".[ollama]"` |
-| `LLM_MODEL` | provider default | e.g. `llama-3.3-70b-versatile`, `gemini-2.5-flash`, `qwen2.5:7b` |
+| `LLM_MODEL` | provider default | Groq default `openai/gpt-oss-120b`; also e.g. `llama-3.1-8b-instant`, `gemini-2.5-flash`, `qwen2.5:7b` |
 | `EMBEDDING_PROVIDER` | `fastembed` | `fastembed` (in-process) or `ollama` |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | With Ollama, e.g. `nomic-embed-text` |
 | `RETRIEVE_K` | `3` | Resume lines retrieved per requirement (1 to 8) |
@@ -194,7 +196,7 @@ Interactive docs at **http://localhost:8000/docs**.
 | `POST` | `/api/analyses` | Body `{"resume": "...", "job": "..."}`, header `X-Client-Id`. `201` analysis, `400` missing client id, `422` invalid input, `429` daily limit, `502` AI failed (credit refunded) |
 | `GET` | `/api/analyses/{id}` | One analysis, `404` if unknown |
 | `GET` | `/api/analyses` | History for `X-Client-Id`, newest first |
-| `GET` | `/api/health` | `{"status": "ok", "model": "groq:llama-3.3-70b-versatile"}` |
+| `GET` | `/api/health` | `{"status": "ok", "model": "groq:openai/gpt-oss-120b"}` |
 
 ```bash
 curl -X POST localhost:8000/api/analyses \
@@ -220,15 +222,19 @@ TEST_DATABASE_URL=postgresql://fitscore:fitscore@localhost:5432/fitscore pytest 
 
 CI runs ruff, the full test suite against a pgvector service, and the frontend lint, typecheck and build on every push.
 
-## Deploy for free
+## Deploy for free (how the live demo runs)
 
-| Part | Free option | Notes |
+| Part | Where | Settings |
 |---|---|---|
-| Database | [Neon](https://neon.tech) | Run `CREATE EXTENSION vector;` once, then use its connection string as `DATABASE_URL` |
-| API | [Render](https://render.com) (Docker web service) | Root directory `backend`. Set `DATABASE_URL`, `GROQ_API_KEY`, `CORS_ORIGINS` |
-| Web | [Vercel](https://vercel.com) | Root directory `frontend`. Set `API_URL` to the Render URL |
+| Database | [Neon](https://neon.tech) (free) | PostgreSQL 16 with pgvector. Use the **pooled** connection string as `DATABASE_URL` |
+| API | Vercel project, root directory `backend` | Framework FastAPI (`backend/index.py` is the entry point, `backend/vercel.json` sets a 60 s limit). Env: `DATABASE_URL`, `GROQ_API_KEY` (both Secret), `LLM_PROVIDER=groq` |
+| Web | Vercel project, root directory `frontend` | Framework Next.js. Env: `API_URL=https://<your-api>.vercel.app` |
 
-Free tiers sleep when idle, so the first request after a pause is slow.
+Put the API in the same region as the database (the demo uses Singapore for both). Serverless notes, learned the hard way:
+
+- The embedding model downloads into `/tmp` (the only writable folder) on the first analysis of a cold instance, so that one request takes a few seconds longer.
+- Vercel's FastAPI support routes requests itself. Don't add a catch-all rewrite to `index.py`, or every path arrives as `/index.py` and returns 404.
+- If Groq answers `model_not_found`, your Groq project may not have access to that model. Set `LLM_MODEL` to one listed in your Groq console.
 
 ## Troubleshooting
 
@@ -239,6 +245,7 @@ Free tiers sleep when idle, so the first request after a pause is slow.
 | First analysis is slow | The embedding model (about 130 MB) downloads once, then it's cached. The Docker image downloads it at build time |
 | "The analysis server is not reachable" in the browser | The API isn't running, or `API_URL` points to the wrong place |
 | `429 You've used all 20 analyses` | Raise `DAILY_LIMIT`, or wait until midnight UTC. Re-checking the same resume and job is always free |
+| Groq `model_not_found` | Your Groq project can't use that model. Set `LLM_MODEL` to one shown in your Groq console |
 | Groq `rate_limit_exceeded` | The free tier has per-minute limits. Wait a minute, or switch to Gemini or Ollama |
 | Ollama gives poor or invalid results | Use a 7B+ model with tool support, e.g. `qwen2.5:7b` or `llama3.1:8b` |
 
