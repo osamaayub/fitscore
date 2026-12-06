@@ -53,6 +53,9 @@ app.add_middleware(
 
 
 def analyzer(request: Request) -> Analyzer:
+    # Serverless hosts may skip the lifespan event: build on first use instead (once per warm instance).
+    if not getattr(request.app.state, "analyzer", None):
+        request.app.state.analyzer = build_analyzer()
     return request.app.state.analyzer
 
 
