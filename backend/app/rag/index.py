@@ -5,7 +5,9 @@ everything else (one database to run, back up and pay for). A resume is embedded
 reused for every job post it is matched against.
 Tests: the same interface over LangChain's in-memory store."""
 
+import os
 import re
+import tempfile
 from functools import lru_cache
 from typing import Protocol
 
@@ -86,14 +88,38 @@ class MemoryIndex:
         return hybrid_rerank(query, ranked, k)
 
 
+class LazyFastEmbed(Embeddings):
+    """FastEmbed (free, local ONNX model) behind LangChain's Embeddings interface.
+
+    Serverless-friendly: the model downloads into /tmp (the only writable folder on Vercel/Lambda) and
+    only on the first embed call, so cold starts and /api/health stay fast."""
+
+    def __init__(self, model_name: str):
+        self.model_name = model_name
+        self._model = None
+
+    def _load(self):
+        if self._model is None:
+            cache = os.environ.get("FASTEMBED_CACHE_PATH") or os.path.join(tempfile.gettempdir(), "fastembed_cache")
+            os.environ.setdefault("HF_HOME", os.path.join(tempfile.gettempdir(), "hf"))  # huggingface_hub writes here too
+            from fastembed import TextEmbedding
+
+            self._model = TextEmbedding(self.model_name, cache_dir=cache)
+        return self._model
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [v.tolist() for v in self._load().embed(texts)]
+
+    def embed_query(self, text: str) -> list[float]:
+        return next(iter(self._load().query_embed(text))).tolist()
+
+
 @lru_cache
 def local_embeddings(provider: str, model_name: str, ollama_url: str = "http://localhost:11434") -> Embeddings:
     """Free, local embeddings: no API key, no per-call cost.
-    fastembed: ONNX model downloaded once, runs in-process. ollama: uses your local Ollama server."""
+    fastembed: ONNX model downloaded once into /tmp, runs in-process. ollama: uses your local Ollama server."""
     if provider == "ollama":
         from langchain_ollama import OllamaEmbeddings
 
         return OllamaEmbeddings(model=model_name, base_url=ollama_url)
-    from langchain_community.embeddings.fastembed import FastEmbedEmbeddings
-
-    return FastEmbedEmbeddings(model_name=model_name)
+    return LazyFastEmbed(model_name)
