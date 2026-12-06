@@ -7,7 +7,8 @@ from app.config import Settings
 
 
 def chat_model(s: Settings) -> BaseChatModel:
-    common = {"temperature": 0, "max_retries": 2, "timeout": 60}
+    # Vercel stops a function at 60 s, so each call gets 25 s and one SDK retry (rate limits).
+    common = {"temperature": 0, "max_retries": 1, "timeout": 25}
     if s.llm_provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 
