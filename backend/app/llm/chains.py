@@ -7,7 +7,6 @@ free text we'd have to parse.
 Two LLM calls per analysis, whatever the number of requirements: retrieval runs locally and the
 judge sees all requirements at once."""
 
-from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import Runnable, RunnableLambda
@@ -61,11 +60,10 @@ def _require(result):
 
 def _structured(prompt: ChatPromptTemplate, llm: BaseChatModel, schema) -> Runnable:
     chain = prompt | llm.with_structured_output(schema) | RunnableLambda(_require)
-    # Retry only bad output (None, parse or validation errors), at most twice. Network errors and
-    # rate limits are left to the SDK so the whole analysis stays under Vercel's 60 s limit.
-    return chain.with_retry(
-        retry_if_exception_type=(ValueError, OutputParserException), stop_after_attempt=2, wait_exponential_jitter=False
-    )
+    # Free models sometimes return output that doesn't fit the schema: LangChain gives None or a
+    # parse error, and Groq answers 400 "tool_use_failed". All of these pass on a second try, so
+    # retry once. Calls have a 25 s timeout, which keeps the whole analysis under Vercel's 60 s.
+    return chain.with_retry(retry_if_exception_type=(Exception,), stop_after_attempt=3, wait_exponential_jitter=False)
 
 
 def extract_chain(llm: BaseChatModel) -> Runnable:
